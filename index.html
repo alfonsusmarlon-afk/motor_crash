@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>MotoGuard IoT — Deteksi Jatuh &amp; Pemutusan Mesin Motor</title>
+  <link rel="preconnect" href="https://unpkg.com">
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  >
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">MG</div>
+        <div>
+          <h1 class="brand-title">MotoGuard IoT</h1>
+          <p class="brand-sub">Deteksi Jatuh, Engine Cut-Off &amp; Pemanggilan Ambulans Otomatis</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="network-badge" class="pill pill-online">Online</span>
+        <span id="queue-badge" class="pill pill-neutral" hidden>Antrean Offline: 0</span>
+        <button type="button" id="btn-open-settings" class="btn btn-secondary">
+          Kalibrasi &amp; Profil
+        </button>
+      </div>
+    </header>
+
+    <nav class="main-nav" aria-label="Navigasi Peran Sistem">
+      <button type="button" class="nav-btn" data-view="rider" aria-current="page">
+        Pengendara &amp; Sensor HP
+      </button>
+      <button type="button" class="nav-btn" data-view="ambulance">
+        Petugas Ambulans
+        <span id="nav-incident-count" class="badge-count" hidden>0</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="esp32">
+        Integrasi ESP32
+      </button>
+    </nav>
+
+    <div id="security-banner" class="alert-banner alert-warning" hidden>
+      <strong>Perhatian HTTPS:</strong> Akses Gyroscope &amp; GPS HP membutuhkan konteks aman (HTTPS / GitHub Pages atau <code>localhost</code>). Gunakan Mode Simulasi jika membuka via file lokal.
+    </div>
+
+    <!-- VIEW 1: PENGENDARA & SENSOR HP -->
+    <main id="view-rider" class="view-section">
+      <!-- Status Hero & Engine Cut-off -->
+      <section class="status-hero card" id="status-hero" data-state="NORMAL">
+        <div class="status-hero-main">
+          <div class="horizon-wrap" aria-hidden="true">
+            <svg id="horizon-svg" viewBox="0 0 220 220" class="horizon-svg">
+              <circle cx="110" cy="110" r="98" fill="#0b1220" stroke="#243247" stroke-width="2" />
+              <circle id="gauge-status-ring" cx="110" cy="110" r="90" fill="none" stroke="#10b981" stroke-width="5" stroke-dasharray="4 6" />
+              <line x1="26" y1="110" x2="194" y2="110" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 4" />
+              <line x1="110" y1="26" x2="110" y2="194" stroke="#1e293b" stroke-width="1" />
+              <g id="gauge-bike-group" transform="rotate(0 110 110)">
+                <line x1="56" y1="110" x2="164" y2="110" stroke="#94a3b8" stroke-width="3" stroke-linecap="round" />
+                <rect x="97" y="64" width="26" height="84" rx="10" fill="#1e293b" stroke="#e2e8f0" stroke-width="2.5" />
+                <circle cx="110" cy="78" r="7" fill="#38bdf8" />
+                <line x1="78" y1="78" x2="142" y2="78" stroke="#e2e8f0" stroke-width="4" stroke-linecap="round" />
+              </g>
+            </svg>
+          </div>
+
+          <div class="status-meta">
+            <div class="status-pill-row">
+              <span id="state-badge" class="state-badge state-normal">NORMAL</span>
+              <span id="source-badge" class="pill pill-neutral">Sumber: Simulasi</span>
+            </div>
+            <h2 id="state-headline" class="state-headline">Kondisi Motor Stabil</h2>
+            <p id="state-reason" class="state-reason">Berkendara normal dan stabil.</p>
+
+            <div class="validation-meter-wrap" id="validation-meter-wrap" hidden>
+              <div class="validation-label-row">
+                <span>Validasi Durasi Jatuh</span>
+                <span id="validation-countdown" class="mono">0.0 dtk</span>
+              </div>
+              <progress id="validation-progress" max="100" value="0"></progress>
+            </div>
+
+            <div class="actuator-grid">
+              <div class="actuator-box" id="relay-box">
+                <span class="actuator-label">Relay Engine Cut-Off</span>
+                <strong id="relay-status" class="actuator-value">MESIN AKTIF (NORMAL)</strong>
+              </div>
+              <div class="actuator-box" id="buzzer-box">
+                <span class="actuator-label">Peringatan Buzzer</span>
+                <strong id="buzzer-status" class="actuator-value">SIAGA (DIAM)</strong>
+              </div>
+            </div>
+
+            <div class="hero-actions">
+              <button type="button" id="btn-manual-reset" class="btn btn-danger" hidden>
+                Reset Manual Engine Cut-Off
+              </button>
+              <button type="button" id="btn-mute-buzzer" class="btn btn-secondary" hidden>
+                Bungkam Buzzer
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Kontrol Sumber Sensor -->
+      <section class="grid-2">
+        <article class="card">
+          <div class="card-header">
+            <h3>Sumber Telemetri &amp; Pengalih Sensor</h3>
+            <span id="sensor-conn-pill" class="pill pill-neutral">Siap</span>
+          </div>
+
+          <div class="mode-switcher" role="group" aria-label="Pilih Sumber Data Sensor">
+            <button type="button" class="mode-btn" data-mode="PHONE_SENSOR">
+              Sensor HP (Gyro + GPS)
+            </button>
+            <button type="button" class="mode-btn active" data-mode="SIMULATION">
+              Simulasi Pengujian
+            </button>
+            <button type="button" class="mode-btn" data-mode="ESP32_FIREBASE">
+              ESP32 (Firebase RTDB)
+            </button>
+          </div>
+
+          <!-- Panel Mode Sensor HP -->
+          <div id="panel-phone" class="source-panel" hidden>
+            <p class="panel-desc">
+              Menggunakan <strong>DeviceOrientation</strong> &amp; <strong>DeviceMotion</strong> HP sebagai pengganti sementara MPU6050, serta <strong>Geolocation API</strong> sebagai pengganti GPS NEO-6M dan estimasi gerak.
+            </p>
+            <div class="btn-row">
+              <button type="button" id="btn-start-phone" class="btn btn-primary">
+                Aktifkan Gyro &amp; GPS HP
+              </button>
+              <button type="button" id="btn-calibrate-zero" class="btn btn-secondary">
+                Kalibrasi Titik 0°
+              </button>
+            </div>
+            <div class="field-inline">
+              <label for="select-mount">Posisi Pemasangan HP:</label>
+              <select id="select-mount">
+                <option value="portrait">Vertikal / Portrait (Roll = Gamma)</option>
+                <option value="landscape">Horizontal / Landscape (Roll = Beta)</option>
+              </select>
+            </div>
+            <p id="phone-sensor-feedback" class="feedback-line">
+              Tekan "Aktifkan Gyro &amp; GPS HP" pada ponsel (wajib HTTPS).
+            </p>
+          </div>
+
+          <!-- Panel Mode Simulasi -->
+          <div id="panel-simulation" class="source-panel">
+            <p class="panel-desc">
+              Uji logika deteksi jatuh (Proposal Bab 3.4 &amp; Tabel 3.2) langsung dari laptop/HP tanpa menjatuhkan kendaraan.
+            </p>
+            <div class="slider-group">
+              <label class="slider-label" for="sim-tilt">
+                <span>Kemiringan Motor (MPU6050 / Gyro)</span>
+                <strong id="sim-tilt-val" class="mono">2°</strong>
+              </label>
+              <input id="sim-tilt" type="range" min="-90" max="90" step="1" value="2">
+            </div>
+
+            <div class="slider-group">
+              <label class="slider-label" for="sim-speed">
+                <span>Kecepatan Roda Depan (Hall Effect A3144 / GPS)</span>
+                <strong id="sim-speed-val" class="mono">38 km/jam</strong>
+              </label>
+              <input id="sim-speed" type="range" min="0" max="100" step="1" value="38">
+            </div>
+
+            <div class="slider-group">
+              <label class="slider-label" for="sim-gforce">
+                <span>Akselerasi / Benturan (G-Force)</span>
+                <strong id="sim-gforce-val" class="mono">1.0 G</strong>
+              </label>
+              <input id="sim-gforce" type="range" min="0.5" max="6.0" step="0.1" value="1.0">
+            </div>
+
+            <div class="preset-label">Skenario Uji Cepat (Tabel 3.2 Proposal):</div>
+            <div class="preset-grid">
+              <button type="button" class="btn btn-secondary btn-preset" data-preset="normal">
+                Normal (3°)
+              </button>
+              <button type="button" class="btn btn-secondary btn-preset" data-preset="belok">
+                Belok (36°)
+              </button>
+              <button type="button" class="btn btn-secondary btn-preset" data-preset="parkir">
+                Parkir Miring (62°, 0 km/j)
+              </button>
+              <button type="button" class="btn btn-danger btn-preset" data-preset="jatuh">
+                Simulasi Jatuh (40 km/j → 72°)
+              </button>
+            </div>
+            <p id="sim-feedback" class="feedback-line"></p>
+          </div>
+
+          <!-- Panel Mode ESP32 -->
+          <div id="panel-esp32" class="source-panel" hidden>
+            <p class="panel-desc">
+              Membaca data real-time dari node Firebase <code>/devices/<span id="esp-device-id-label">MOTOR-PENS-01</span>.json</code> yang dikirim oleh ESP32.
+            </p>
+            <div class="btn-row">
+              <button type="button" id="btn-start-esp32" class="btn btn-primary">
+                Mulai Polling Firebase ESP32
+              </button>
+              <button type="button" id="btn-inject-esp32" class="btn btn-secondary">
+                Simulasi Terima Paket ESP32
+              </button>
+            </div>
+            <p id="esp32-feedback" class="feedback-line">
+              Pastikan URL Firebase RTDB sudah diisi di menu Kalibrasi &amp; Profil.
+            </p>
+          </div>
+        </article>
+
+        <!-- Kartu Metrik Sensor Real-Time -->
+        <article class="card">
+          <div class="card-header">
+            <h3>Telemetri Sensor Langsung</h3>
+            <span id="motion-context-pill" class="pill pill-neutral">Riwayat Gerak: -</span>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Kemiringan (Roll)</span>
+              <strong id="kpi-tilt" class="kpi-value mono">0.0°</strong>
+              <span id="kpi-tilt-sub" class="kpi-sub">Ambang jatuh ≥ 55°</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Kecepatan Estimasi</span>
+              <strong id="kpi-speed" class="kpi-value mono">0.0 km/j</strong>
+              <span id="kpi-rpm" class="kpi-sub mono">0.0 RPM (Roda)</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">G-Force Total</span>
+              <strong id="kpi-gforce" class="kpi-value mono">1.00 G</strong>
+              <span id="kpi-pitch" class="kpi-sub mono">Pitch: 0.0°</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Koordinat GPS</span>
+              <strong id="kpi-gps" class="kpi-value mono kpi-small">-7.27580, 112.79370</strong>
+              <span id="kpi-gps-status" class="kpi-sub">Menunggu GPS</span>
+            </div>
+          </div>
+
+          <div class="chart-box">
+            <div class="chart-header">
+              <span>Grafik Sudut Kemiringan (30 dtk terakhir)</span>
+              <span class="chart-legend">
+                <i class="dot-amber"></i> Miring &nbsp; <i class="dot-red"></i> Jatuh
+              </span>
+            </div>
+            <canvas id="tilt-chart" class="tilt-canvas" aria-label="Grafik kemiringan motor real-time"></canvas>
+          </div>
+        </article>
+      </section>
+
+      <!-- Peta Live & Uji Offline / Riwayat Pengendara -->
+      <section class="grid-2">
+        <article class="card">
+          <div class="card-header">
+            <h3>Peta Lokasi Motor Terkini</h3>
+            <button type="button" id="btn-toggle-offline" class="btn btn-secondary btn-sm">
+              Simulasi Putus Jaringan
+            </button>
+          </div>
+          <div id="rider-map" class="map-container"></div>
+          <div id="rider-map-fallback" class="map-fallback" hidden></div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h3>Riwayat Kejadian Pengendara</h3>
+            <button type="button" id="btn-clear-incidents" class="btn btn-secondary btn-sm">
+              Bersihkan Log
+            </button>
+          </div>
+          <div id="rider-incident-list" class="incident-list">
+            <p class="empty-state">Belum ada kejadian jatuh tercatat.</p>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <!-- VIEW 2: PETUGAS AMBULANS -->
+    <main id="view-ambulance" class="view-section" hidden>
+      <section class="grid-2">
+        <article class="card">
+          <div class="card-header">
+            <h2>Daftar Kejadian &amp; Penanganan</h2>
+            <span class="pill pill-neutral">Alur: BARU → DITERIMA → MENUJU LOKASI → SELESAI</span>
+          </div>
+          <div id="ambulance-incident-list" class="incident-list">
+            <p class="empty-state">Belum ada laporan kecelakaan masuk.</p>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h3>Detail Korban &amp; Peta Lokasi Kejadian</h3>
+            <span id="amb-selected-id" class="pill pill-neutral">Pilih kejadian</span>
+          </div>
+
+          <div id="ambulance-map" class="map-container"></div>
+          <div id="ambulance-map-fallback" class="map-fallback" hidden></div>
+
+          <div id="ambulance-detail" class="detail-box">
+            <p class="empty-state">Pilih satu kejadian untuk melihat informasi korban, navigasi rute, dan pembaruan status penanganan.</p>
+          </div>
+        </article>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h3>Log Status Panggilan Suara Otomatis (Simulasi Twilio Voice API)</h3>
+          <span class="pill pill-neutral">Lampiran 5: Status panggilan terpisah dari penanganan</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Call SID</th>
+                <th>ID Kejadian</th>
+                <th>Nomor Tujuan Uji</th>
+                <th>Status Callback</th>
+                <th>Pesan Suara</th>
+              </tr>
+            </thead>
+            <tbody id="twilio-log-body">
+              <tr>
+                <td colspan="5" class="empty-cell">Belum ada pemicuan panggilan suara otomatis.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- VIEW 3: INTEGRASI ESP32 -->
+    <main id="view-esp32" class="view-section" hidden>
+      <section class="grid-2">
+        <article class="card">
+          <div class="card-header">
+            <h2>Kontrak Data JSON untuk ESP32</h2>
+            <button type="button" id="btn-copy-json" class="btn btn-secondary btn-sm">
+              Salin JSON
+            </button>
+          </div>
+          <p class="panel-desc">
+            Ketika perangkat keras <strong>ESP32 + MPU6050 + Hall Effect A3144 + GPS NEO-6M</strong> siap, firmware cukup mengirim JSON berikut melalui HTTPS <code>PUT</code> ke Firebase Realtime Database (<code>/devices/{deviceId}.json</code> dan <code>/incidents/{incidentId}.json</code>). Website ini langsung membaca tanpa mengubah antarmuka.
+          </p>
+          <pre id="esp32-json-preview" class="code-block"></pre>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h3>Template Firmware ESP32 (Arduino C++ / HTTPS REST)</h3>
+            <button type="button" id="btn-copy-cpp" class="btn btn-secondary btn-sm">
+              Salin Kode ESP32
+            </button>
+          </div>
+          <p class="panel-desc">
+            Sesuai Bab 2.3 &amp; 3.2 Proposal: komunikasi menggunakan Wi-Fi + HTTPS REST ke Firebase RTDB (tanpa MQTT/LCD), lengkap dengan ID kejadian unik dan antrean lokal saat offline.
+          </p>
+          <pre id="esp32-cpp-preview" class="code-block"></pre>
+        </article>
+      </section>
+
+      <section class="card">
+        <h3>Pemetaan Sensor Sementara (HP) → Perangkat Keras Final (ESP32)</h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Fungsi Sistem</th>
+                <th>Mode Saat Ini (Browser HP)</th>
+                <th>Hardware Target (ESP32)</th>
+                <th>Antarmuka / Keterangan</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Kemiringan &amp; Orientasi</td>
+                <td><code>DeviceOrientationEvent</code> + <code>DeviceMotionEvent</code></td>
+                <td>MPU6050 (IMU 6-sumbu)</td>
+                <td>I²C (SDA/SCL), kalibrasi offset 0°</td>
+              </tr>
+              <tr>
+                <td>Konteks Gerak &amp; RPM Roda</td>
+                <td>Kecepatan <code>Geolocation API</code> / Slider Simulasi</td>
+                <td>Hall Effect A3144 + Magnet Roda</td>
+                <td>GPIO Pull-Up 3,3V, rumus RPM &amp; kecepatan roda</td>
+              </tr>
+              <tr>
+                <td>Koordinat Lokasi</td>
+                <td><code>navigator.geolocation.watchPosition</code></td>
+                <td>GPS NEO-6M</td>
+                <td>UART (TX/RX), fallback koordinat terakhir</td>
+              </tr>
+              <tr>
+                <td>Peringatan &amp; Engine Cut-Off</td>
+                <td>Web Audio Buzzer + Status Relay Latching UI</td>
+                <td>Buzzer Aktif + Modul Relay &amp; Driver</td>
+                <td>GPIO Output, tetap terkunci sampai reset manual</td>
+              </tr>
+              <tr>
+                <td>Sinkronisasi Data &amp; Panggilan</td>
+                <td>LocalStorage + BroadcastChannel + Firebase REST</td>
+                <td>Wi-Fi HTTPS REST → Firebase → Backend Twilio</td>
+                <td>ID kejadian unik anti-duplikasi &amp; antrean offline</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <p>
+        <strong>MotoGuard IoT</strong> — Kelompok 3 D4 Teknologi Rekayasa Internet, Politeknik Elektronika Negeri Surabaya (PENS), 2026.
+        <span class="footer-note">Produk prototipe akademik; bukan pengganti prosedur pertolongan darurat resmi.</span>
+      </p>
+    </footer>
+  </div>
+
+  <!-- MODAL 1: KALIBRASI & PROFIL -->
+  <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-dialog-title">
+    <div class="dialog-header">
+      <h1 id="settings-dialog-title">Kalibrasi Deteksi, Profil &amp; Firebase</h1>
+      <form method="dialog">
+        <button type="submit" class="btn-icon" aria-label="Tutup dialog">&times;</button>
+      </form>
+    </div>
+
+    <form id="settings-form" class="dialog-body">
+      <fieldset class="form-fieldset">
+        <legend>Ambang Algoritma Deteksi Jatuh (Bab 3.4)</legend>
+        <div class="form-grid">
+          <label>
+            Ambang MIRING (°)
+            <input type="number" name="ambangMiring" min="10" max="60" step="1" required autofocus>
+          </label>
+          <label>
+            Ambang JATUH (°)
+            <input type="number" name="ambangJatuh" min="25" max="85" step="1" required>
+          </label>
+          <label>
+            Durasi Validasi Jatuh (detik)
+            <input type="number" name="durasiValidasi" min="0.5" max="10" step="0.5" required>
+          </label>
+          <label>
+            Jendela Riwayat Gerak (detik)
+            <input type="number" name="jendelaRiwayatGerak" min="2" max="30" step="1" required>
+          </label>
+          <label>
+            Keliling Roda (meter)
+            <input type="number" name="kelilingRoda" min="1.0" max="2.5" step="0.05" required>
+          </label>
+          <label>
+            Pulsa per Putaran Roda
+            <input type="number" name="pulsaPerPutaran" min="1" max="12" step="1" required>
+          </label>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" name="wajibRiwayatGerak">
+          <span>Wajibkan riwayat gerak/putaran roda (mencegah alarm palsu saat parkir miring)</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" name="buzzerEnabled">
+          <span>Aktifkan suara buzzer peringatan Web Audio API</span>
+        </label>
+      </fieldset>
+
+      <fieldset class="form-fieldset">
+        <legend>Identitas Pengendara &amp; Nomor Uji Darurat</legend>
+        <div class="form-grid">
+          <label>
+            ID Perangkat (Device ID)
+            <input type="text" name="deviceId" required>
+          </label>
+          <label>
+            Nama Pengendara
+            <input type="text" name="riderName" required>
+          </label>
+          <label>
+            Plat Nomor Motor
+            <input type="text" name="vehiclePlate" required>
+          </label>
+          <label>
+            Nomor Telepon Uji (Bukan 112/119)
+            <input type="tel" name="emergencyPhone" required>
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset class="form-fieldset">
+        <legend>Firebase Realtime Database (Opsional untuk Sinkronisasi Cloud &amp; ESP32)</legend>
+        <div class="form-grid single-col">
+          <label>
+            URL Firebase RTDB (contoh: https://proyek-anda-default-rtdb.asia-southeast1.firebasedatabase.app)
+            <input type="url" name="firebaseUrl" placeholder="https://...firebaseio.com">
+          </label>
+          <label>
+            Database Secret / Auth Token (opsional jika aturan RTDB terbuka untuk uji)
+            <input type="password" name="firebaseAuthToken" placeholder="Opsional">
+          </label>
+        </div>
+      </fieldset>
+
+      <div class="dialog-actions">
+        <button type="button" id="btn-reset-defaults" class="btn btn-secondary">
+          Reset Default Proposal
+        </button>
+        <div class="dialog-actions-right">
+          <button type="button" id="btn-cancel-settings" class="btn btn-secondary">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Pengaturan</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL 2: DARURAT JATUH TERKONFIRMASI -->
+  <dialog id="crash-dialog" closedby="none" aria-labelledby="crash-dialog-title">
+    <div class="crash-modal-content">
+      <div class="crash-badge">DARURAT TERKONFIRMASI</div>
+      <h1 id="crash-dialog-title">Motor Terdeteksi JATUH!</h1>
+      <p id="crash-modal-summary" class="crash-summary"></p>
+
+      <div class="crash-facts">
+        <div>
+          <span>ID Kejadian</span>
+          <strong id="crash-modal-id" class="mono">-</strong>
+        </div>
+        <div>
+          <span>Engine Cut-Off</span>
+          <strong class="text-danger">TERPUTUS (LATCHED)</strong>
+        </div>
+        <div>
+          <span>Koordinat GPS</span>
+          <strong id="crash-modal-gps" class="mono">-</strong>
+        </div>
+        <div>
+          <span>Panggilan Suara Uji</span>
+          <strong id="crash-modal-call">Memicu panggilan...</strong>
+        </div>
+      </div>
+
+      <div class="dialog-actions">
+        <button type="button" id="btn-crash-silence" class="btn btn-secondary" autofocus>
+          Bungkam Buzzer &amp; Tutup Peringatan
+        </button>
+        <button type="button" id="btn-crash-reset" class="btn btn-danger">
+          Reset Manual Mesin &amp; Sistem
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
