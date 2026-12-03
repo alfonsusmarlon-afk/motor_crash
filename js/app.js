@@ -55,6 +55,9 @@ class MotoGuardApp {
       cloudBadge: document.getElementById('cloud-badge'),
       queueBadge: document.getElementById('queue-badge'),
       securityBanner: document.getElementById('security-banner'),
+      firebaseErrorBanner: document.getElementById('firebase-error-banner'),
+      firebaseErrorText: document.getElementById('firebase-error-text'),
+      btnFixFirebase: document.getElementById('btn-fix-firebase'),
       navButtons: document.querySelectorAll('.nav-btn[data-view]'),
       linkToAmbulance: document.getElementById('link-to-ambulance'),
       navIncidentCount: document.getElementById('nav-incident-count'),
@@ -260,6 +263,11 @@ class MotoGuardApp {
 
     // Settings dialog
     this.el.btnOpenSettings.addEventListener('click', () => {
+      this.populateSettingsForm();
+      this.el.settingsDialog.showModal();
+    });
+
+    this.el.btnFixFirebase.addEventListener('click', () => {
       this.populateSettingsForm();
       this.el.settingsDialog.showModal();
     });
@@ -573,18 +581,24 @@ class MotoGuardApp {
     this.el.networkBadge.className = `pill ${online ? 'pill-online' : 'pill-offline'}`;
 
     const hasFb = this.store.hasFirebase();
+    const fbError = this.store.cloudSyncStatus.lastError;
     if (!hasFb) {
       this.el.cloudBadge.textContent = 'Database: Mode Lokal';
       this.el.cloudBadge.className = 'pill pill-neutral';
+      this.el.firebaseErrorBanner.hidden = true;
     } else if (this.store.cloudSyncStatus.connected) {
       this.el.cloudBadge.textContent = 'Firebase: Terhubung';
       this.el.cloudBadge.className = 'pill pill-online';
-    } else if (this.store.cloudSyncStatus.lastError) {
+      this.el.firebaseErrorBanner.hidden = true;
+    } else if (fbError) {
       this.el.cloudBadge.textContent = 'Firebase: Gangguan';
       this.el.cloudBadge.className = 'pill pill-offline';
+      this.el.firebaseErrorText.textContent = fbError;
+      this.el.firebaseErrorBanner.hidden = false;
     } else {
       this.el.cloudBadge.textContent = 'Firebase: Menghubungkan...';
       this.el.cloudBadge.className = 'pill pill-neutral';
+      this.el.firebaseErrorBanner.hidden = true;
     }
 
     this.el.linkToAmbulance.href = buildSharedPageUrl(

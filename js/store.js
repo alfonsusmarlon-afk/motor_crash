@@ -149,14 +149,38 @@ export class DataStore {
   }
 
   saveSettings(partial) {
-    this.settings = { ...this.settings, ...partial };
+    const cleaned = { ...partial };
+    if (typeof cleaned.firebaseUrl === 'string') {
+      cleaned.firebaseUrl = this.cleanFirebaseInput(cleaned.firebaseUrl);
+    }
+    this.settings = { ...this.settings, ...cleaned };
     localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(this.settings));
     this.broadcast();
     this.emit('settings');
     if (this.hasFirebase() && this.isOnline()) {
       this.syncFromFirebase();
+    } else {
+      this.cloudSyncStatus = { connected: false, lastSyncAt: null, lastError: '' };
+      this.emit('cloud-status');
     }
     return this.settings;
+  }
+
+  cleanFirebaseInput(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        parsed.hostname.endsWith('.firebasedatabase.app') ||
+        parsed.hostname.endsWith('.firebaseio.com')
+      ) {
+        return parsed.origin;
+      }
+      return trimmed.replace(/\/+$/, '');
+    } catch {
+      return trimmed.replace(/\/+$/, '');
+    }
   }
 
   resetSettings() {
@@ -408,7 +432,24 @@ export class DataStore {
   }
 
   buildFirebaseUrl(path) {
-    const base = this.settings.firebaseUrl.trim().replace(/\/+$/, '');
+    const raw = this.settings.firebaseUrl.trim().replace(/\/+$/, '');
+    let base = raw;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.hostname === 'console.firebase.google.com') {
+        throw new Error(
+          'URL salah: jangan salin URL console.firebase.google.com, salin URL database (*.firebasedatabase.app) dari tab Data.'
+        );
+      }
+      if (
+        parsed.hostname.endsWith('.firebasedatabase.app') ||
+        parsed.hostname.endsWith('.firebaseio.com')
+      ) {
+        base = parsed.origin;
+      }
+    } catch (err) {
+      if (err.message.startsWith('URL salah:')) throw err;
+    }
     const token = this.settings.firebaseAuthToken?.trim();
     return token ? `${base}${path}?auth=${encodeURIComponent(token)}` : `${base}${path}`;
   }
@@ -473,7 +514,17 @@ export class DataStore {
       }
 
       const [incRes, callRes, devRes] = await Promise.all(requests);
-      if (!incRes.ok) throw new Error(`Firebase /incidents HTTP ${incRes.status}`);
+      if (!incRes.ok) {
+        if (incRes.status === 401 || incRes.status === 403) {
+          throw new Error(
+            `HTTP ${incRes.status} (Izin ditolak: cek Tab Rules Firebase RTDB, set ".read": true & ".write": true untuk uji coba)`
+          );
+        }
+        if (incRes.status === 404) {
+          throw new Error('HTTP 404 (URL database tidak ditemukan — periksa URL Firebase RTDB Anda)');
+        }
+        throw new Error(`Firebase /incidents HTTP ${incRes.status}`);
+      }
 
       const incRaw = await incRes.json();
       const remoteList = incRaw && typeof incRaw === 'object' ? Object.values(incRaw) : [];

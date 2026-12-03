@@ -51,6 +51,15 @@
       <strong>Perhatian HTTPS:</strong> Akses Gyroscope &amp; GPS HP membutuhkan konteks aman (HTTPS / GitHub Pages atau <code>localhost</code>). Gunakan Mode Simulasi jika membuka via file lokal.
     </div>
 
+    <div id="firebase-error-banner" class="alert-banner alert-danger" hidden>
+      <div>
+        <strong>Koneksi Firebase Gagal:</strong> <span id="firebase-error-text"></span>
+      </div>
+      <button type="button" id="btn-fix-firebase" class="btn btn-secondary btn-sm">
+        Perbaiki URL Firebase
+      </button>
+    </div>
+
     <!-- VIEW 1: PENGENDARA & SENSOR HP -->
     <main id="view-rider" class="view-section">
       <!-- Status Hero & Engine Cut-off -->
