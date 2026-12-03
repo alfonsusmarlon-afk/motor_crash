@@ -1,53 +1,18 @@
 import { BuzzerAudio } from './audio.js';
 import { TiltChart, updateHorizonGauge } from './charts.js';
-import { DEFAULT_COORDS, INCIDENT_STATUSES } from './config.js';
+import { DEFAULT_COORDS } from './config.js';
 import { FallDetector, STATES } from './detector.js';
 import { MapWidget } from './map.js';
 import { SensorManager, SOURCE_MODES } from './sensors.js';
 import { DataStore } from './store.js';
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function formatTime(ts) {
-  if (!ts) return '-';
-  return new Date(ts).toLocaleString('id-ID', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
-
-function statusChipClass(status) {
-  return `chip-${String(status || 'BARU').replace(/\s+/g, '-')}`;
-}
-
-function setupClosedByAnyFallback() {
-  if ('closedBy' in HTMLDialogElement.prototype) return;
-  const outside = (e, dialog) => {
-    const r = dialog.getBoundingClientRect();
-    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-  };
-  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
-    let pressedOutside = false;
-    dialog.addEventListener('pointerdown', (e) => {
-      pressedOutside = outside(e, dialog);
-    });
-    dialog.addEventListener('pointerup', (e) => {
-      if (pressedOutside && outside(e, dialog)) {
-        dialog.close();
-      }
-    });
-  }
-}
+import {
+  buildSharedPageUrl,
+  copyTextWithFeedback,
+  escapeHtml,
+  formatTime,
+  setupClosedByAnyFallback,
+  statusChipClass,
+} from './ui-utils.js';
 
 class MotoGuardApp {
   constructor() {
@@ -58,10 +23,8 @@ class MotoGuardApp {
 
     this.chart = new TiltChart(document.getElementById('tilt-chart'));
     this.riderMap = new MapWidget('rider-map', 'rider-map-fallback');
-    this.ambulanceMap = new MapWidget('ambulance-map', 'ambulance-map-fallback');
 
     this.currentView = 'rider';
-    this.selectedIncidentId = this.store.incidents[0]?.incidentId || null;
     this.lastTelemetry = null;
     this.lastCloudSyncAt = 0;
 
@@ -80,7 +43,6 @@ class MotoGuardApp {
       this.audio.setEnabled(this.store.settings.buzzerEnabled);
       this.renderNetworkAndQueue();
       this.renderIncidents();
-      this.renderCallLogs();
       this.renderEsp32Snippets();
     });
 
@@ -90,13 +52,14 @@ class MotoGuardApp {
   bindElements() {
     this.el = {
       networkBadge: document.getElementById('network-badge'),
+      cloudBadge: document.getElementById('cloud-badge'),
       queueBadge: document.getElementById('queue-badge'),
       securityBanner: document.getElementById('security-banner'),
-      navButtons: document.querySelectorAll('.nav-btn'),
+      navButtons: document.querySelectorAll('.nav-btn[data-view]'),
+      linkToAmbulance: document.getElementById('link-to-ambulance'),
       navIncidentCount: document.getElementById('nav-incident-count'),
       views: {
         rider: document.getElementById('view-rider'),
-        ambulance: document.getElementById('view-ambulance'),
         esp32: document.getElementById('view-esp32'),
       },
 
@@ -160,12 +123,6 @@ class MotoGuardApp {
       btnClearIncidents: document.getElementById('btn-clear-incidents'),
       riderIncidentList: document.getElementById('rider-incident-list'),
 
-      // Ambulance
-      ambulanceIncidentList: document.getElementById('ambulance-incident-list'),
-      ambSelectedId: document.getElementById('amb-selected-id'),
-      ambulanceDetail: document.getElementById('ambulance-detail'),
-      twilioLogBody: document.getElementById('twilio-log-body'),
-
       // ESP32 Integration tab
       esp32JsonPreview: document.getElementById('esp32-json-preview'),
       esp32CppPreview: document.getElementById('esp32-cpp-preview'),
@@ -178,6 +135,7 @@ class MotoGuardApp {
       btnOpenSettings: document.getElementById('btn-open-settings'),
       btnResetDefaults: document.getElementById('btn-reset-defaults'),
       btnCancelSettings: document.getElementById('btn-cancel-settings'),
+      btnCopyAmbulanceLink: document.getElementById('btn-copy-ambulance-link'),
 
       crashDialog: document.getElementById('crash-dialog'),
       crashModalSummary: document.getElementById('crash-modal-summary'),
@@ -190,15 +148,12 @@ class MotoGuardApp {
   }
 
   bindEvents() {
-    // Unlock audio on first interaction
     document.addEventListener('pointerdown', () => this.audio.unlock(), { once: true });
 
-    // Navigation
     this.el.navButtons.forEach((btn) => {
       btn.addEventListener('click', () => this.switchView(btn.dataset.view));
     });
 
-    // Source mode switcher
     this.el.modeButtons.forEach((btn) => {
       btn.addEventListener('click', () => this.switchSourceMode(btn.dataset.mode));
     });
@@ -268,7 +223,6 @@ class MotoGuardApp {
       if (this.detector.state === STATES.JATUH) {
         this.detector.resetManual();
       }
-      // Catat gerak sesaat lalu kirim paket contoh ESP32
       this.detector.markRecentMotion(Date.now() - 1500);
       this.sensorManager.injectEsp32SamplePacket({
         deviceId: this.store.settings.deviceId,
@@ -300,10 +254,8 @@ class MotoGuardApp {
     });
 
     this.el.btnClearIncidents.addEventListener('click', () => {
-      this.store.clearIncidents();
-      this.selectedIncidentId = null;
+      this.store.clearIncidents({ clearCloud: this.store.hasFirebase() });
       this.renderIncidents();
-      this.renderCallLogs();
     });
 
     // Settings dialog
@@ -319,6 +271,20 @@ class MotoGuardApp {
     this.el.btnResetDefaults.addEventListener('click', () => {
       this.store.resetSettings();
       this.populateSettingsForm();
+    });
+
+    this.el.btnCopyAmbulanceLink.addEventListener('click', () => {
+      const fbUrl =
+        this.el.settingsForm.elements.firebaseUrl.value || this.store.settings.firebaseUrl;
+      const token =
+        this.el.settingsForm.elements.firebaseAuthToken.value ||
+        this.store.settings.firebaseAuthToken;
+      const link = buildSharedPageUrl('ambulance.html', fbUrl, token);
+      copyTextWithFeedback(
+        link,
+        this.el.btnCopyAmbulanceLink,
+        'Salin Link App Ambulans (Auto-Konek DB)'
+      );
     });
 
     this.el.settingsForm.addEventListener('submit', (e) => {
@@ -340,15 +306,24 @@ class MotoGuardApp {
         firebaseUrl: String(fd.get('firebaseUrl') || '').trim(),
         firebaseAuthToken: String(fd.get('firebaseAuthToken') || '').trim(),
       });
+      this.store.startCloudSync({ intervalMs: 2500, includeDevices: false });
       this.el.settingsDialog.close();
     });
 
     // Copy buttons in ESP32 tab
     this.el.btnCopyJson.addEventListener('click', () => {
-      this.copyText(this.el.esp32JsonPreview.textContent, this.el.btnCopyJson, 'Salin JSON');
+      copyTextWithFeedback(
+        this.el.esp32JsonPreview.textContent,
+        this.el.btnCopyJson,
+        'Salin JSON'
+      );
     });
     this.el.btnCopyCpp.addEventListener('click', () => {
-      this.copyText(this.el.esp32CppPreview.textContent, this.el.btnCopyCpp, 'Salin Kode ESP32');
+      copyTextWithFeedback(
+        this.el.esp32CppPreview.textContent,
+        this.el.btnCopyCpp,
+        'Salin Kode ESP32'
+      );
     });
 
     window.addEventListener('online', () => this.renderNetworkAndQueue());
@@ -362,11 +337,11 @@ class MotoGuardApp {
 
     this.renderNetworkAndQueue();
     this.renderIncidents();
-    this.renderCallLogs();
     this.renderEsp32Snippets();
 
     this.riderMap.ensureInit(DEFAULT_COORDS.lat, DEFAULT_COORDS.lng, 15);
     this.sensorManager.startSimulationLoop();
+    this.store.startCloudSync({ intervalMs: 2500, includeDevices: false });
   }
 
   switchView(viewName) {
@@ -388,10 +363,6 @@ class MotoGuardApp {
     if (viewName === 'rider') {
       this.riderMap.invalidate();
       this.chart.draw(this.store.settings.ambangMiring, this.store.settings.ambangJatuh);
-    } else if (viewName === 'ambulance') {
-      this.ambulanceMap.ensureInit(DEFAULT_COORDS.lat, DEFAULT_COORDS.lng, 14);
-      this.renderIncidents();
-      this.ambulanceMap.invalidate();
     }
   }
 
@@ -449,7 +420,6 @@ class MotoGuardApp {
     this.lastTelemetry = frame;
     const result = this.detector.processSample(frame);
 
-    // Update Audio Buzzer
     if (result.state === STATES.JATUH && result.buzzerActive) {
       this.audio.startAlarm();
     } else if (result.state === STATES.MIRING && result.validationProgress > 0) {
@@ -458,7 +428,6 @@ class MotoGuardApp {
       this.audio.stop();
     }
 
-    // Update UI Hero
     this.el.statusHero.dataset.state = result.state;
     this.el.stateBadge.textContent = result.state;
     this.el.stateBadge.className = `state-badge state-${result.state.toLowerCase()}`;
@@ -475,7 +444,6 @@ class MotoGuardApp {
     }
     this.el.stateReason.textContent = result.reason;
 
-    // Validation bar
     const showProgress = result.state === STATES.MIRING && result.validationProgress > 0;
     this.el.validationWrap.hidden = !showProgress;
     if (showProgress) {
@@ -483,7 +451,6 @@ class MotoGuardApp {
       this.el.validationCountdown.textContent = `${result.validationRemainingSec.toFixed(1)} dtk`;
     }
 
-    // Actuators
     this.el.relayBox.classList.toggle('is-tripped', result.engineCutOff);
     this.el.relayStatus.textContent = result.engineCutOff
       ? 'TERPUTUS / ENGINE CUT-OFF (LATCHED)'
@@ -495,7 +462,6 @@ class MotoGuardApp {
     this.el.btnManualReset.hidden = !result.engineCutOff;
     this.el.btnMuteBuzzer.hidden = !result.buzzerActive;
 
-    // KPI Cards
     this.el.kpiTilt.textContent = `${frame.tiltDeg.toFixed(1)}°`;
     this.el.kpiTiltSub.textContent = `Miring ≥ ${this.store.settings.ambangMiring}° | Jatuh ≥ ${this.store.settings.ambangJatuh}°`;
     this.el.kpiSpeed.textContent = `${frame.speedKmh.toFixed(1)} km/j`;
@@ -511,7 +477,6 @@ class MotoGuardApp {
       ? `Riwayat Gerak: Aktif (${result.motionAgeSec.toFixed(1)} dtk lalu)`
       : 'Riwayat Gerak: Diam (Parkir)';
 
-    // Chart & Horizon SVG
     updateHorizonGauge(this.el.horizonSvg, frame.tiltDeg, result.state);
     this.chart.push(frame.tiltDeg, result.state);
     if (this.currentView === 'rider') {
@@ -525,7 +490,6 @@ class MotoGuardApp {
       );
     }
 
-    // Jika baru saja terkonfirmasi JATUH, buat kejadian unik & buka modal
     if (result.justConfirmedCrash) {
       const { incident, callEntry } = this.store.recordIncident({
         tiltDeg: frame.tiltDeg,
@@ -538,11 +502,9 @@ class MotoGuardApp {
         engineCutOff: result.engineCutOff,
         buzzerActive: result.buzzerActive,
       });
-      this.selectedIncidentId = incident.incidentId;
       this.openCrashModal(incident, callEntry);
     }
 
-    // Throttle cloud device sync every 2s & update ESP32 JSON preview
     const now = Date.now();
     if (now - this.lastCloudSyncAt > 2000) {
       this.lastCloudSyncAt = now;
@@ -610,6 +572,27 @@ class MotoGuardApp {
     this.el.networkBadge.textContent = online ? 'Online' : 'Offline';
     this.el.networkBadge.className = `pill ${online ? 'pill-online' : 'pill-offline'}`;
 
+    const hasFb = this.store.hasFirebase();
+    if (!hasFb) {
+      this.el.cloudBadge.textContent = 'Database: Mode Lokal';
+      this.el.cloudBadge.className = 'pill pill-neutral';
+    } else if (this.store.cloudSyncStatus.connected) {
+      this.el.cloudBadge.textContent = 'Firebase: Terhubung';
+      this.el.cloudBadge.className = 'pill pill-online';
+    } else if (this.store.cloudSyncStatus.lastError) {
+      this.el.cloudBadge.textContent = 'Firebase: Gangguan';
+      this.el.cloudBadge.className = 'pill pill-offline';
+    } else {
+      this.el.cloudBadge.textContent = 'Firebase: Menghubungkan...';
+      this.el.cloudBadge.className = 'pill pill-neutral';
+    }
+
+    this.el.linkToAmbulance.href = buildSharedPageUrl(
+      'ambulance.html',
+      this.store.settings.firebaseUrl,
+      this.store.settings.firebaseAuthToken
+    );
+
     const qLen = this.store.offlineQueue.length;
     this.el.queueBadge.hidden = qLen === 0;
     this.el.queueBadge.textContent = `Antrean Offline: ${qLen}`;
@@ -628,153 +611,27 @@ class MotoGuardApp {
     this.el.navIncidentCount.hidden = activeCount === 0;
     this.el.navIncidentCount.textContent = String(activeCount);
 
-    // Rider incident list
     if (list.length === 0) {
       this.el.riderIncidentList.innerHTML =
         '<p class="empty-state">Belum ada kejadian jatuh tercatat. Gunakan tombol "Simulasi Jatuh" atau miringkan HP saat bergerak untuk menguji.</p>';
-    } else {
-      this.el.riderIncidentList.innerHTML = list
-        .map(
-          (inc) => `
-          <div class="incident-item">
-            <div class="incident-top">
-              <strong class="mono">${escapeHtml(inc.incidentId)}</strong>
-              <span class="status-chip ${statusChipClass(inc.status)}">${escapeHtml(inc.status)}</span>
-            </div>
-            <div class="incident-meta">
-              ${formatTime(inc.createdAt)} • Kemiringan ${inc.tiltDeg}° • ${inc.gps.lat.toFixed(5)}, ${inc.gps.lng.toFixed(5)}
-            </div>
-            <div class="incident-meta">
-              Sinkronisasi Cloud: ${inc.syncedToCloud ? 'Terkirim' : 'Menunggu antrean offline'} • Sumber: ${escapeHtml(inc.sourceMode)}
-            </div>
-          </div>`
-        )
-        .join('');
-    }
-
-    // Ambulance incident list
-    if (list.length === 0) {
-      this.el.ambulanceIncidentList.innerHTML =
-        '<p class="empty-state">Belum ada laporan kecelakaan masuk.</p>';
-      this.el.ambSelectedId.textContent = 'Belum ada kejadian';
-      this.el.ambulanceDetail.innerHTML =
-        '<p class="empty-state">Belum ada kejadian untuk ditangani.</p>';
-      this.ambulanceMap.renderIncidents([], null);
       return;
     }
 
-    if (!this.selectedIncidentId || !list.some((i) => i.incidentId === this.selectedIncidentId)) {
-      this.selectedIncidentId = list[0].incidentId;
-    }
-
-    this.el.ambulanceIncidentList.innerHTML = list
-      .map((inc) => {
-        const selected = inc.incidentId === this.selectedIncidentId;
-        return `
-        <div class="incident-item is-clickable ${selected ? 'is-selected' : ''}" data-incident-id="${escapeHtml(inc.incidentId)}">
+    this.el.riderIncidentList.innerHTML = list
+      .map(
+        (inc) => `
+        <div class="incident-item">
           <div class="incident-top">
             <strong class="mono">${escapeHtml(inc.incidentId)}</strong>
             <span class="status-chip ${statusChipClass(inc.status)}">${escapeHtml(inc.status)}</span>
           </div>
           <div class="incident-meta">
-            <strong>${escapeHtml(inc.riderName)}</strong> (${escapeHtml(inc.vehiclePlate)}) • ${formatTime(inc.createdAt)}
+            ${formatTime(inc.createdAt)} • Kemiringan ${inc.tiltDeg}° • ${inc.gps.lat.toFixed(5)}, ${inc.gps.lng.toFixed(5)}
           </div>
-          <div class="incident-meta">${escapeHtml(inc.reason)}</div>
-        </div>`;
-      })
-      .join('');
-
-    this.el.ambulanceIncidentList.querySelectorAll('[data-incident-id]').forEach((el) => {
-      el.addEventListener('click', () => {
-        this.selectedIncidentId = el.dataset.incidentId;
-        this.renderIncidents();
-      });
-    });
-
-    const selectedInc = list.find((i) => i.incidentId === this.selectedIncidentId) || list[0];
-    this.el.ambSelectedId.textContent = selectedInc.incidentId;
-    this.renderAmbulanceDetail(selectedInc);
-
-    if (this.currentView === 'ambulance') {
-      this.ambulanceMap.renderIncidents(list, selectedInc.incidentId, (id) => {
-        this.selectedIncidentId = id;
-        this.renderIncidents();
-      });
-    }
-  }
-
-  renderAmbulanceDetail(inc) {
-    const lat = inc.gps.lat;
-    const lng = inc.gps.lng;
-    const gmapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
-    const phoneDigits = String(inc.emergencyPhone || '').replace(/[^\d+]/g, '');
-    const waDigits = phoneDigits.replace(/^\+/, '');
-    const waText = encodeURIComponent(
-      `Halo tim/kontak darurat ${inc.riderName}, petugas menindaklanjuti kejadian ${inc.incidentId} di koordinat ${lat}, ${lng}.`
-    );
-
-    const statusButtons = INCIDENT_STATUSES.map(
-      (st) => `
-      <button type="button" class="btn btn-sm ${inc.status === st ? 'btn-primary' : 'btn-secondary'}" data-next-status="${st}">
-        ${st}
-      </button>`
-    ).join('');
-
-    this.el.ambulanceDetail.innerHTML = `
-      <div class="incident-top">
-        <strong>Informasi Korban &amp; Kendaraan</strong>
-        <span class="status-chip ${statusChipClass(inc.status)}">${escapeHtml(inc.status)}</span>
-      </div>
-      <div class="detail-grid">
-        <div><span>Nama Pengendara</span><strong>${escapeHtml(inc.riderName)}</strong></div>
-        <div><span>Plat / Perangkat</span><strong>${escapeHtml(inc.vehiclePlate)} (${escapeHtml(inc.deviceId)})</strong></div>
-        <div><span>Koordinat GPS</span><strong class="mono">${lat.toFixed(6)}, ${lng.toFixed(6)}</strong></div>
-        <div><span>Status GPS</span><strong>${escapeHtml(inc.gps.note)}</strong></div>
-        <div><span>Kemiringan / Benturan</span><strong class="mono">${inc.tiltDeg}° / ${inc.gForce} G</strong></div>
-        <div><span>Kontak Darurat Uji</span><strong class="mono">${escapeHtml(inc.emergencyPhone)}</strong></div>
-      </div>
-
-      <div class="preset-label">Perbarui Status Penanganan (Lampiran 5):</div>
-      <div class="btn-row">${statusButtons}</div>
-
-      <div class="btn-row">
-        <a class="btn btn-primary btn-sm" href="${gmapsUrl}" target="_blank" rel="noopener noreferrer">
-          Buka Rute Google Maps
-        </a>
-        <a class="btn btn-secondary btn-sm" href="tel:${escapeHtml(phoneDigits)}">
-          Telepon Kontak Uji
-        </a>
-        <a class="btn btn-secondary btn-sm" href="https://wa.me/${escapeHtml(waDigits)}?text=${waText}" target="_blank" rel="noopener noreferrer">
-          Kirim WhatsApp
-        </a>
-      </div>
-    `;
-
-    this.el.ambulanceDetail.querySelectorAll('[data-next-status]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.store.updateIncidentStatus(inc.incidentId, btn.dataset.nextStatus);
-      });
-    });
-  }
-
-  renderCallLogs() {
-    const logs = this.store.callLogs;
-    if (logs.length === 0) {
-      this.el.twilioLogBody.innerHTML =
-        '<tr><td colspan="5" class="empty-cell">Belum ada pemicuan panggilan suara otomatis.</td></tr>';
-      return;
-    }
-
-    this.el.twilioLogBody.innerHTML = logs
-      .map(
-        (log) => `
-      <tr>
-        <td class="mono">${escapeHtml(log.callSid)}</td>
-        <td class="mono">${escapeHtml(log.incidentId)}</td>
-        <td class="mono">${escapeHtml(log.toNumber)}</td>
-        <td><span class="pill pill-neutral">${escapeHtml(log.callbackStatus)}</span></td>
-        <td>${escapeHtml(log.message)}</td>
-      </tr>`
+          <div class="incident-meta">
+            Cloud: ${inc.syncedToCloud ? 'Terkirim' : 'Antrean offline'} • Status Ambulans: <strong>${escapeHtml(inc.status)}</strong>
+          </div>
+        </div>`
       )
       .join('');
   }
@@ -863,18 +720,6 @@ void kirimTelemetriKeFirebase(float rollDeg, float rpm, float speedKmh, double l
     form.elements.emergencyPhone.value = s.emergencyPhone;
     form.elements.firebaseUrl.value = s.firebaseUrl || '';
     form.elements.firebaseAuthToken.value = s.firebaseAuthToken || '';
-  }
-
-  async copyText(text, btn, defaultLabel) {
-    try {
-      await navigator.clipboard.writeText(text);
-      btn.textContent = 'Tersalin!';
-      window.setTimeout(() => {
-        btn.textContent = defaultLabel;
-      }, 1500);
-    } catch {
-      btn.textContent = 'Gagal menyalin';
-    }
   }
 }
 

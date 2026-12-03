@@ -37,13 +37,24 @@ export class DataStore {
       ...DEFAULT_SETTINGS,
       ...safeJsonParse(localStorage.getItem(STORAGE_KEYS.SETTINGS), {}),
     };
+
+    // Baca parameter ?fb=... dan ?token=... dari URL agar 2 perangkat mudah tersambung ke 1 database
+    this.applyUrlConfigOverrides();
+
     this.incidents = safeJsonParse(localStorage.getItem(STORAGE_KEYS.INCIDENTS), []);
     this.offlineQueue = safeJsonParse(localStorage.getItem(STORAGE_KEYS.OFFLINE_QUEUE), []);
     this.callLogs = safeJsonParse(localStorage.getItem(STORAGE_KEYS.CALL_LOGS), []);
     this.deviceState = safeJsonParse(localStorage.getItem(STORAGE_KEYS.DEVICE_STATE), null);
+    this.remoteDevices = {};
 
     this.simulateOffline = false;
     this.isSyncingQueue = false;
+    this.cloudSyncTimer = null;
+    this.cloudSyncStatus = {
+      connected: false,
+      lastSyncAt: null,
+      lastError: '',
+    };
 
     if (this.channel) {
       this.channel.addEventListener('message', (event) => {
@@ -61,7 +72,31 @@ export class DataStore {
 
     window.addEventListener('online', () => {
       this.flushOfflineQueue();
+      this.syncFromFirebase();
     });
+  }
+
+  applyUrlConfigOverrides() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const fb = params.get('fb');
+      const token = params.get('token');
+      let changed = false;
+
+      if (fb && fb.trim().startsWith('http')) {
+        this.settings.firebaseUrl = fb.trim().replace(/\/+$/, '');
+        changed = true;
+      }
+      if (token !== null && token.trim() !== '') {
+        this.settings.firebaseAuthToken = token.trim();
+        changed = true;
+      }
+      if (changed) {
+        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(this.settings));
+      }
+    } catch {
+      // Abaikan jika URL invalid
+    }
   }
 
   subscribe(fn) {
@@ -109,6 +144,7 @@ export class DataStore {
     this.emit('network');
     if (!this.simulateOffline && navigator.onLine) {
       this.flushOfflineQueue();
+      this.syncFromFirebase();
     }
   }
 
@@ -117,6 +153,9 @@ export class DataStore {
     localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(this.settings));
     this.broadcast();
     this.emit('settings');
+    if (this.hasFirebase() && this.isOnline()) {
+      this.syncFromFirebase();
+    }
     return this.settings;
   }
 
@@ -193,16 +232,13 @@ export class DataStore {
       twilioCallId: null,
     };
 
-    // Cegah duplikasi berdasarkan incidentId
     if (!this.incidents.some((item) => item.incidentId === incidentId)) {
       this.incidents = [incident, ...this.incidents].slice(0, 50);
       localStorage.setItem(STORAGE_KEYS.INCIDENTS, JSON.stringify(this.incidents));
     }
 
-    // Simulasi panggilan suara Twilio terpisah sesuai Lampiran 5
     const callEntry = this.createTwilioCallSimulation(incident);
 
-    // Antrekan untuk pengiriman cloud / Firebase
     if (this.isOnline()) {
       this.syncSingleIncident(incident).catch(() => {
         this.enqueueOfflineIncident(incident);
@@ -284,6 +320,10 @@ export class DataStore {
     this.callLogs = [entry, ...this.callLogs].slice(0, 30);
     localStorage.setItem(STORAGE_KEYS.CALL_LOGS, JSON.stringify(this.callLogs));
 
+    if (this.hasFirebase() && this.isOnline()) {
+      this.pushCallLogToFirebase(entry).catch(() => {});
+    }
+
     if (this.isOnline()) {
       window.setTimeout(() => this.updateCallStatus(callSid, 'RINGING'), 1200);
       window.setTimeout(() => this.updateCallStatus(callSid, 'ANSWERED (SIMULASI)'), 3200);
@@ -292,10 +332,21 @@ export class DataStore {
   }
 
   updateCallStatus(callSid, status) {
+    const now = Date.now();
     this.callLogs = this.callLogs.map((log) =>
-      log.callSid === callSid ? { ...log, callbackStatus: status, updatedAt: Date.now() } : log
+      log.callSid === callSid ? { ...log, callbackStatus: status, updatedAt: now } : log
     );
     localStorage.setItem(STORAGE_KEYS.CALL_LOGS, JSON.stringify(this.callLogs));
+
+    if (this.hasFirebase() && this.isOnline()) {
+      const url = this.buildFirebaseUrl(`/callLogs/${encodeURIComponent(callSid)}.json`);
+      fetch(url, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callbackStatus: status, updatedAt: now }),
+      }).catch(() => {});
+    }
+
     this.broadcast();
     this.emit('call');
   }
@@ -335,13 +386,19 @@ export class DataStore {
     this.emit('incident');
   }
 
-  clearIncidents() {
+  clearIncidents({ clearCloud = false } = {}) {
     this.incidents = [];
     this.offlineQueue = [];
     this.callLogs = [];
     localStorage.removeItem(STORAGE_KEYS.INCIDENTS);
     localStorage.removeItem(STORAGE_KEYS.OFFLINE_QUEUE);
     localStorage.removeItem(STORAGE_KEYS.CALL_LOGS);
+
+    if (clearCloud && this.hasFirebase() && this.isOnline()) {
+      fetch(this.buildFirebaseUrl('/incidents.json'), { method: 'DELETE' }).catch(() => {});
+      fetch(this.buildFirebaseUrl('/callLogs.json'), { method: 'DELETE' }).catch(() => {});
+    }
+
     this.broadcast();
     this.emit('incident');
   }
@@ -366,6 +423,15 @@ export class DataStore {
     });
   }
 
+  async pushCallLogToFirebase(entry) {
+    const url = this.buildFirebaseUrl(`/callLogs/${encodeURIComponent(entry.callSid)}.json`);
+    await fetch(url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry),
+    });
+  }
+
   async fetchEsp32DeviceFromFirebase() {
     if (!this.hasFirebase()) {
       throw new Error('URL Firebase RTDB belum diisi di Pengaturan.');
@@ -381,5 +447,118 @@ export class DataStore {
       throw new Error(`Node /devices/${this.settings.deviceId} masih kosong di Firebase.`);
     }
     return data;
+  }
+
+  /**
+   * Sinkronisasi 2 arah dari Firebase RTDB:
+   * Menarik daftar /incidents, /callLogs, dan /devices agar Aplikasi Motor
+   * dan Aplikasi Ambulans di perangkat berbeda langsung saling terhubung.
+   */
+  async syncFromFirebase({ includeDevices = false } = {}) {
+    if (!this.hasFirebase() || !this.isOnline()) {
+      this.cloudSyncStatus = {
+        ...this.cloudSyncStatus,
+        connected: false,
+      };
+      return false;
+    }
+
+    try {
+      const requests = [
+        fetch(this.buildFirebaseUrl('/incidents.json'), { cache: 'no-store' }),
+        fetch(this.buildFirebaseUrl('/callLogs.json'), { cache: 'no-store' }),
+      ];
+      if (includeDevices) {
+        requests.push(fetch(this.buildFirebaseUrl('/devices.json'), { cache: 'no-store' }));
+      }
+
+      const [incRes, callRes, devRes] = await Promise.all(requests);
+      if (!incRes.ok) throw new Error(`Firebase /incidents HTTP ${incRes.status}`);
+
+      const incRaw = await incRes.json();
+      const remoteList = incRaw && typeof incRaw === 'object' ? Object.values(incRaw) : [];
+
+      // Gabungkan insiden remote dengan antrean offline lokal yang belum terkirim
+      const mergedMap = new Map();
+      for (const item of remoteList) {
+        if (item && item.incidentId) {
+          mergedMap.set(item.incidentId, { ...item, syncedToCloud: true });
+        }
+      }
+      for (const queued of this.offlineQueue) {
+        if (queued && queued.incidentId && !mergedMap.has(queued.incidentId)) {
+          mergedMap.set(queued.incidentId, queued);
+        }
+      }
+
+      const nextIncidents = Array.from(mergedMap.values())
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+        .slice(0, 50);
+
+      const prevIncJson = JSON.stringify(this.incidents);
+      const nextIncJson = JSON.stringify(nextIncidents);
+      if (prevIncJson !== nextIncJson) {
+        this.incidents = nextIncidents;
+        localStorage.setItem(STORAGE_KEYS.INCIDENTS, nextIncJson);
+        this.emit('incident');
+      }
+
+      if (callRes && callRes.ok) {
+        const callRaw = await callRes.json();
+        const remoteCalls =
+          callRaw && typeof callRaw === 'object'
+            ? Object.values(callRaw)
+                .filter((c) => c && c.callSid)
+                .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+                .slice(0, 30)
+            : [];
+        if (JSON.stringify(this.callLogs) !== JSON.stringify(remoteCalls)) {
+          this.callLogs = remoteCalls;
+          localStorage.setItem(STORAGE_KEYS.CALL_LOGS, JSON.stringify(remoteCalls));
+          this.emit('call');
+        }
+      }
+
+      if (devRes && devRes.ok) {
+        const devRaw = await devRes.json();
+        this.remoteDevices = devRaw && typeof devRaw === 'object' ? devRaw : {};
+        this.emit('devices');
+      }
+
+      this.cloudSyncStatus = {
+        connected: true,
+        lastSyncAt: Date.now(),
+        lastError: '',
+      };
+      this.emit('cloud-status');
+      return true;
+    } catch (err) {
+      this.cloudSyncStatus = {
+        connected: false,
+        lastSyncAt: this.cloudSyncStatus.lastSyncAt,
+        lastError: err.message,
+      };
+      this.emit('cloud-status');
+      return false;
+    }
+  }
+
+  startCloudSync({ intervalMs = 2500, includeDevices = false } = {}) {
+    this.stopCloudSync();
+    if (this.hasFirebase() && this.isOnline()) {
+      this.syncFromFirebase({ includeDevices });
+    }
+    this.cloudSyncTimer = window.setInterval(() => {
+      if (this.hasFirebase() && this.isOnline()) {
+        this.syncFromFirebase({ includeDevices });
+      }
+    }, intervalMs);
+  }
+
+  stopCloudSync() {
+    if (this.cloudSyncTimer !== null) {
+      window.clearInterval(this.cloudSyncTimer);
+      this.cloudSyncTimer = null;
+    }
   }
 }

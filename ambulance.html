@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>MotoGuard Ambulans — Command Center Petugas</title>
+  <link rel="preconnect" href="https://unpkg.com">
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  >
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark brand-mark-amb" aria-hidden="true">AMB</div>
+        <div>
+          <h1 class="brand-title">MotoGuard Ambulans</h1>
+          <p class="brand-sub">Command Center Petugas — Penerimaan Laporan &amp; Navigasi Korban</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="amb-network-badge" class="pill pill-online">Online</span>
+        <span id="amb-cloud-badge" class="pill pill-neutral">Database: Mode Lokal</span>
+        <a id="link-to-rider" href="index.html" class="btn btn-secondary btn-sm">
+          ← App Motor
+        </a>
+        <button type="button" id="btn-amb-audio" class="btn btn-secondary btn-sm">
+          Suara Alert: Aktif
+        </button>
+        <button type="button" id="btn-amb-settings" class="btn btn-primary btn-sm">
+          Hubungkan Database
+        </button>
+      </div>
+    </header>
+
+    <div id="amb-db-banner" class="alert-banner alert-warning" hidden>
+      <strong>Mode Lokal:</strong> Saat ini Anda belum menghubungkan <strong>Firebase Realtime Database</strong>, sehingga data hanya tersinkron di browser perangkat ini. Klik <strong>Hubungkan Database</strong> dan masukkan URL Firebase yang sama dengan App Motor agar terhubung lintas perangkat.
+    </div>
+
+    <div id="amb-new-alert-banner" class="alert-banner alert-danger" hidden>
+      <div>
+        <strong>LAPORAN BARU MASUK!</strong> <span id="amb-alert-text"></span>
+      </div>
+      <button type="button" id="btn-dismiss-alert" class="btn btn-secondary btn-sm">
+        Tandai Dilihat
+      </button>
+    </div>
+
+    <main class="view-section">
+      <!-- Pemantauan Motor Terhubung (dari /devices) -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Pemantauan Unit Motor Aktif</h2>
+          <span id="amb-last-sync" class="pill pill-neutral">Menunggu sinkronisasi</span>
+        </div>
+        <div id="live-devices-grid" class="devices-grid">
+          <p class="empty-state">Belum ada telemetri motor aktif dari database.</p>
+        </div>
+      </section>
+
+      <!-- Daftar Insiden & Peta Lokasi -->
+      <section class="grid-2">
+        <article class="card">
+          <div class="card-header">
+            <h2>Daftar Kejadian Masuk</h2>
+            <div class="filter-row" role="group" aria-label="Filter status kejadian">
+              <button type="button" class="btn btn-secondary btn-sm filter-btn active" data-filter="ALL">Semua</button>
+              <button type="button" class="btn btn-secondary btn-sm filter-btn" data-filter="ACTIVE">Aktif</button>
+              <button type="button" class="btn btn-secondary btn-sm filter-btn" data-filter="SELESAI">Selesai</button>
+              <button type="button" id="btn-amb-clear" class="btn btn-secondary btn-sm">Bersihkan</button>
+            </div>
+          </div>
+          <div id="ambulance-incident-list" class="incident-list">
+            <p class="empty-state">Belum ada laporan kecelakaan masuk.</p>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h3>Detail Korban &amp; Peta Lokasi Kejadian</h3>
+            <span id="amb-selected-id" class="pill pill-neutral">Pilih kejadian</span>
+          </div>
+
+          <div id="ambulance-map" class="map-container"></div>
+          <div id="ambulance-map-fallback" class="map-fallback" hidden></div>
+
+          <div id="ambulance-detail" class="detail-box">
+            <p class="empty-state">Pilih satu kejadian untuk melihat informasi korban, navigasi rute Google Maps, dan memperbarui status penanganan.</p>
+          </div>
+        </article>
+      </section>
+
+      <!-- Log Twilio -->
+      <section class="card">
+        <div class="card-header">
+          <h3>Log Status Panggilan Suara Otomatis (Twilio Voice API Simulasi)</h3>
+          <span class="pill pill-neutral">Lampiran 5: Status panggilan terpisah dari status penanganan</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Call SID</th>
+                <th>ID Kejadian</th>
+                <th>Nomor Tujuan Uji</th>
+                <th>Status Callback</th>
+                <th>Pesan Suara</th>
+              </tr>
+            </thead>
+            <tbody id="twilio-log-body">
+              <tr>
+                <td colspan="5" class="empty-cell">Belum ada pemicuan panggilan suara otomatis.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <p>
+        <strong>MotoGuard Ambulans</strong> — Kelompok 3 D4 Teknologi Rekayasa Internet, Politeknik Elektronika Negeri Surabaya (PENS), 2026.
+        <span class="footer-note">Terhubung ke satu database bersama Aplikasi Motor melalui Firebase Realtime Database.</span>
+      </p>
+    </footer>
+  </div>
+
+  <!-- MODAL PENGATURAN DATABASE AMBULANS -->
+  <dialog id="amb-settings-dialog" closedby="any" aria-labelledby="amb-settings-title">
+    <div class="dialog-header">
+      <h1 id="amb-settings-title">Konfigurasi Database Bersama (Firebase RTDB)</h1>
+      <form method="dialog">
+        <button type="submit" class="btn-icon" aria-label="Tutup dialog">&times;</button>
+      </form>
+    </div>
+
+    <form id="amb-settings-form" class="dialog-body">
+      <p class="panel-desc">
+        Masukkan <strong>URL Firebase Realtime Database yang sama</strong> dengan Aplikasi Motor agar laporan jatuh dari HP Pengendara atau ESP32 langsung masuk ke layar ini.
+      </p>
+
+      <fieldset class="form-fieldset">
+        <legend>Koneksi Firebase Realtime Database</legend>
+        <div class="form-grid single-col">
+          <label>
+            URL Firebase RTDB
+            <input type="url" name="firebaseUrl" placeholder="https://proyek-anda-default-rtdb.asia-southeast1.firebasedatabase.app" autofocus>
+          </label>
+          <label>
+            Auth Token / Secret (opsional)
+            <input type="password" name="firebaseAuthToken" placeholder="Kosongkan jika menggunakan mode uji">
+          </label>
+        </div>
+      </fieldset>
+
+      <div class="share-box">
+        <span class="panel-desc">Bagikan link berikut ke HP Pengendara agar langsung terhubung ke database yang sama:</span>
+        <button type="button" id="btn-copy-rider-link" class="btn btn-secondary btn-sm">
+          Salin Link App Motor (Auto-Konek DB)
+        </button>
+      </div>
+
+      <div class="dialog-actions">
+        <button type="button" id="btn-amb-cancel" class="btn btn-secondary">Batal</button>
+        <button type="submit" class="btn btn-primary">Simpan &amp; Sinkronkan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script type="module" src="js/ambulance-app.js"></script>
+</body>
+</html>

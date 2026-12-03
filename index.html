@@ -26,24 +26,25 @@
 
       <div class="topbar-actions">
         <span id="network-badge" class="pill pill-online">Online</span>
+        <span id="cloud-badge" class="pill pill-neutral">Database: Mode Lokal</span>
         <span id="queue-badge" class="pill pill-neutral" hidden>Antrean Offline: 0</span>
         <button type="button" id="btn-open-settings" class="btn btn-secondary">
-          Kalibrasi &amp; Profil
+          Kalibrasi &amp; Database
         </button>
       </div>
     </header>
 
-    <nav class="main-nav" aria-label="Navigasi Peran Sistem">
+    <nav class="main-nav" aria-label="Navigasi Aplikasi Motor">
       <button type="button" class="nav-btn" data-view="rider" aria-current="page">
         Pengendara &amp; Sensor HP
-      </button>
-      <button type="button" class="nav-btn" data-view="ambulance">
-        Petugas Ambulans
-        <span id="nav-incident-count" class="badge-count" hidden>0</span>
       </button>
       <button type="button" class="nav-btn" data-view="esp32">
         Integrasi ESP32
       </button>
+      <a id="link-to-ambulance" href="ambulance.html" class="nav-btn nav-link">
+        Buka App Ambulans ↗
+        <span id="nav-incident-count" class="badge-count" hidden>0</span>
+      </a>
     </nav>
 
     <div id="security-banner" class="alert-banner alert-warning" hidden>
@@ -289,61 +290,7 @@
       </section>
     </main>
 
-    <!-- VIEW 2: PETUGAS AMBULANS -->
-    <main id="view-ambulance" class="view-section" hidden>
-      <section class="grid-2">
-        <article class="card">
-          <div class="card-header">
-            <h2>Daftar Kejadian &amp; Penanganan</h2>
-            <span class="pill pill-neutral">Alur: BARU → DITERIMA → MENUJU LOKASI → SELESAI</span>
-          </div>
-          <div id="ambulance-incident-list" class="incident-list">
-            <p class="empty-state">Belum ada laporan kecelakaan masuk.</p>
-          </div>
-        </article>
-
-        <article class="card">
-          <div class="card-header">
-            <h3>Detail Korban &amp; Peta Lokasi Kejadian</h3>
-            <span id="amb-selected-id" class="pill pill-neutral">Pilih kejadian</span>
-          </div>
-
-          <div id="ambulance-map" class="map-container"></div>
-          <div id="ambulance-map-fallback" class="map-fallback" hidden></div>
-
-          <div id="ambulance-detail" class="detail-box">
-            <p class="empty-state">Pilih satu kejadian untuk melihat informasi korban, navigasi rute, dan pembaruan status penanganan.</p>
-          </div>
-        </article>
-      </section>
-
-      <section class="card">
-        <div class="card-header">
-          <h3>Log Status Panggilan Suara Otomatis (Simulasi Twilio Voice API)</h3>
-          <span class="pill pill-neutral">Lampiran 5: Status panggilan terpisah dari penanganan</span>
-        </div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Call SID</th>
-                <th>ID Kejadian</th>
-                <th>Nomor Tujuan Uji</th>
-                <th>Status Callback</th>
-                <th>Pesan Suara</th>
-              </tr>
-            </thead>
-            <tbody id="twilio-log-body">
-              <tr>
-                <td colspan="5" class="empty-cell">Belum ada pemicuan panggilan suara otomatis.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </main>
-
-    <!-- VIEW 3: INTEGRASI ESP32 -->
+    <!-- VIEW 2: INTEGRASI ESP32 -->
     <main id="view-esp32" class="view-section" hidden>
       <section class="grid-2">
         <article class="card">
@@ -502,7 +449,7 @@
       </fieldset>
 
       <fieldset class="form-fieldset">
-        <legend>Firebase Realtime Database (Opsional untuk Sinkronisasi Cloud &amp; ESP32)</legend>
+        <legend>Firebase Realtime Database (1 Database Bersama App Ambulans &amp; ESP32)</legend>
         <div class="form-grid single-col">
           <label>
             URL Firebase RTDB (contoh: https://proyek-anda-default-rtdb.asia-southeast1.firebasedatabase.app)
@@ -512,6 +459,12 @@
             Database Secret / Auth Token (opsional jika aturan RTDB terbuka untuk uji)
             <input type="password" name="firebaseAuthToken" placeholder="Opsional">
           </label>
+        </div>
+        <div class="share-box">
+          <span class="panel-desc">Buka/bagikan link ini ke perangkat Petugas Ambulans agar otomatis tersambung ke database yang sama:</span>
+          <button type="button" id="btn-copy-ambulance-link" class="btn btn-secondary btn-sm">
+            Salin Link App Ambulans (Auto-Konek DB)
+          </button>
         </div>
       </fieldset>
 
